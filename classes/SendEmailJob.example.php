@@ -20,7 +20,7 @@ class SendEmailJob
      *
      * Called when the job is processed. Throw an exception to trigger retry logic.
      *
-     * @param array $data The data passed when the job was queued
+     * @param array{to?: string|array<array-key, string>, subject?: string, body?: string, from?: string, attachments?: list<string>} $data
      * @throws \Exception
      */
     public function handle(array $data): void
@@ -29,7 +29,7 @@ class SendEmailJob
             throw new \Exception('Missing required email fields');
         }
 
-        $mail = wireMail();
+        $mail = wire()->mail->new();
         $mail->to($data['to']);
         $mail->subject($data['subject']);
         $mail->body($data['body'] ?? '');
@@ -48,7 +48,7 @@ class SendEmailJob
             throw new \Exception('Failed to send email');
         }
 
-        wire('log')->save('emails', "Email sent to {$data['to']}: {$data['subject']}");
+        wire('log')->save('emails', 'Email sent.');
     }
 }
 

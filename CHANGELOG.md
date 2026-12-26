@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.1 - 2026-12-25
+
+- Fixed an upgrade error where ProcessWire could not find the database driver. SimpleQueue now registers its class loader before the upgrade uses the driver, even if the module has not initialized yet.
+- Added `ProcessSimpleQueue`, an admin dashboard for superusers to view job counts, list pending, processing, completed and failed jobs, and pause or resume the queue. Fresh installs include it, but SimpleQueue works without it.
+
 ## 0.2.0 - 2026-12-24 (local reliability update)
 
 - Job data and handler names are checked before queuing. If the data can't be saved as JSON, adding the job returns `false`.

@@ -1,84 +1,62 @@
 # SimpleQueue
 
- **Alpha — v0.2.0, local reliability update.** This module is in early testing. The API may change before a stable release. Keep a backup of the module and queued jobs before upgrading.
-
-A background job queue for ProcessWire. Push tasks onto the queue from any template or hook, and let LazyCron process them automatically in the background — with priority levels, delayed execution, automatic retry with exponential backoff, and your choice of file or database storage.
-
-Can be installed standalone or as part of the **SimpleWire** suite.
+A background job queue for ProcessWire. Add a job from a template or hook, and LazyCron runs it later. It supports priorities, delayed jobs, automatic retries, and file or database storage.
 
 ## Features
 
-- **Two Storage Drivers:** File-based JSON (zero config) or MySQL database (high throughput)
-- **Priority Levels:** `high`, `normal`, `low` — processed highest-priority-first, oldest-first within the same level
-- **Delayed Execution:** Schedule jobs for a specific future time via `delay` (seconds) or `at` (datetime string)
-- **Auto Retry:** Exponential backoff on failure — retries at 2 min, 4 min, 8 min… up to 1 hour intervals
-- **Failure Tracking:** Failed jobs are preserved with their error message and attempt count for inspection and manual retry
-- **LazyCron Integration:** Automatic background processing on a configurable interval (every 30s to hourly)
-- **Pause / Resume:** Persistently halt and resume processing across requests without dropping jobs
-- **Auto-Prune:** Automatic cleanup of old completed jobs on a daily schedule
-- **Zero Dependencies:** No external libraries, no Redis, no system queues required
+- File storage (JSON, no setup) or MySQL/MariaDB storage
+- `high`, `normal` and `low` priority, oldest first within each level
+- Delayed and scheduled jobs
+- Automatic retries with increasing delays
+- Failed jobs are kept with their error message, and can be retried
+- Pause and resume
+- Automatic removal of old completed jobs
+- Admin dashboard
+- No external libraries or services
+
+## Requirements
+
+- ProcessWire 3.0.200 or newer
+- PHP 8.1 or newer
+- The core **LazyCron** module, for automatic processing and pruning
 
 ## Installation
 
-1. Copy the `SimpleQueue` folder to `/site/modules/`
-2. Go to **Modules → Refresh** in the ProcessWire admin
-3. Install **SimpleQueue**
+1. Copy the `SimpleQueue` folder to `/site/modules/`.
+2. Go to **Modules > Refresh**.
+3. Install **LazyCron**, if it isn't installed yet.
+4. Install **SimpleQueue**.
 
-On install, the module creates:
-- `/site/jobs/` — where your job handler files live
-- `/site/assets/cache/SimpleWire/Queue/` — file driver storage (`pending`, `processing`, `completed`, `failed`, and `quarantine` sub-directories)
+A fresh install also installs the dashboard. Superusers can open it from **Setup > SimpleQueue**. See [Dashboard](DASHBOARD.md).
 
-On uninstall, the cache directory and database table (if using DatabaseDriver) are removed automatically.
+The module creates these folders:
 
-**Requirements:** ProcessWire 3.0.200+, PHP 8.1+
+- `/site/jobs/` for your job files
+- `/site/assets/cache/SimpleWire/Queue/` for file storage
 
-## Upgrading from 0.1.0
+Uninstalling removes the saved pause state, the storage folder and the database table, including any queued jobs. Files in `/site/jobs/` are kept.
+
+## Upgrading
 
 1. In the module settings, uncheck **Process via LazyCron** and save. Also disable any cron script of your own that processes the queue.
-2. Wait until no jobs are running: with file storage, the `/site/assets/cache/SimpleWire/Queue/processing/` folder should be empty, with database storage, no job should have the status `processing`. You can check this by running: `echo count(queue()->processing())` in a template file, it should return `0`.
-3. Replace all the module files with the new ones.
+2. Wait until no jobs are running: `count(queue()->processing())` should return `0`.
+3. Replace all the module files.
 4. Go to **Modules > Refresh**.
-5. Check **Process via LazyCron** again (and re-enable your cron script), then save.
+5. Check **Process via LazyCron** again, save, and enable your cron script.
 
-Your queued jobs and settings are kept.
+Your queued jobs and settings are kept. The dashboard is not installed automatically on an existing installation. Use the dashboard button in the module settings.
 
-**Note:** if a job stays in `processing` for a long time, it was probably interrupted. Version 0.2.0 will run it again if it has attempts left, so check that this is safe (for example, that an email wasn't already sent).
+If a job stays in `processing` for a long time, it was probably interrupted. It will run again if it has attempts left, so check that this is safe (for example, that an email wasn't already sent).
 
-For developers of custom storage drivers: add the new `save()`, `acquireWorkerLock()`, `releaseWorkerLock()` and `recoverProcessing()` methods before upgrading.
+**Custom storage drivers (from 0.1.0):** add the `save()`, `acquireWorkerLock()`, `releaseWorkerLock()` and `recoverProcessing()` methods before upgrading.
 
-## Quick Access
+## Quick start
 
-```php
-// Via the shorthand function (recommended)
-$queue = queue();
-
-// Via the explicit module function
-$queue = simplequeue();
-
-// Via the ProcessWire API variable
-$queue = wire()->simplequeue;
-```
-
----
-
-## How It Works
-
-1. Your application code calls `queue()->push(...)` to add a job
-2. The job is persisted to storage (file or database) with its payload, priority, and schedule
-3. LazyCron fires on the configured interval and calls `queue()->process()`
-4. The Worker picks up ready pending jobs (highest priority, oldest first), loads the handler file from `/site/jobs/`, and calls `handle($data)`
-5. Successful jobs are moved to `completed`; failures trigger retry with exponential backoff; jobs that exhaust their retry budget are moved to `failed`
-
----
-
-## Job Handlers
-
-A job handler is a PHP file in `/site/jobs/`. It must define a class with a `handle(array $data)` method. Use the `ProcessWire` namespace so you can call `wire()` directly.
+Create a job file:
 
 ```php
-<?php
+<?php namespace ProcessWire;
 // /site/jobs/SendWelcomeEmailJob.php
-namespace ProcessWire;
 
 class SendWelcomeEmailJob
 {
@@ -88,539 +66,232 @@ class SendWelcomeEmailJob
         $mail->to($data['to']);
         $mail->subject($data['subject']);
         $mail->body($data['body'] ?? '');
-        if ($mail->send() < 1) throw new WireException('Mail delivery was not accepted.');
-
-        wire('log')->save('emails', "Sent to {$data['to']}");
+        if (!$mail->send()) throw new WireException('Mail was not accepted.');
     }
 }
 ```
 
-**Rules:**
-- File name must match class name exactly: `SendWelcomeEmailJob.php` → `class SendWelcomeEmailJob`
-- The `handle()` method receives the `$data` array you passed to `push()`
-- **Throw an exception to signal failure** — the Worker catches `Throwable`, including PHP errors, and triggers retry logic
-- Handlers without namespace are also supported (the Worker tries `ProcessWire\ClassName` first, then bare `ClassName`)
+Add a job to the queue:
 
----
+```php
+queue()->push('SendWelcomeEmailJob', [
+    'to'      => 'jane@example.com',
+    'subject' => 'Welcome!',
+    'body'    => 'Thanks for signing up.',
+]);
+```
 
-## Pushing Jobs
+`queue()`, `simplequeue()` and `wire()->simplequeue` all return the same object.
+
+## Job files
+
+- The file goes in `/site/jobs/`, and its name must match the class name exactly.
+- The class needs a `handle(array $data)` method.
+- Use the `ProcessWire` namespace or no namespace.
+- Throw an exception to report failure. PHP errors are caught too.
+- A job can run more than once, so make sure repeating it is safe.
+
+## Adding jobs
 
 ```php
 $jobId = queue()->push(string $handler, array $data = [], array $options = []);
 ```
 
-Returns the job ID string on success, `false` on failure.
-
-### Basic Push
-
-```php
-queue()->push('SendWelcomeEmailJob', [
-    'to'      => 'jane@example.com',
-    'subject' => 'Welcome to the site!',
-    'body'    => 'Thanks for signing up.',
-]);
-```
-
-### With Options
-
-```php
-queue()->push('SendWelcomeEmailJob', $data, [
-    'priority'     => 'high',              // 'high' | 'normal' | 'low'
-    'delay'        => 300,                 // seconds from now
-    'at'           => '2026-06-01 09:00',  // specific datetime (overrides delay)
-    'max_attempts' => 5,                   // retry limit (default: 3)
-]);
-```
+It returns the job ID, or `false` if the job couldn't be added. With database storage, a database error throws an exception.
 
 | Option | Type | Default | Description |
 | --- | --- | --- | --- |
-| `priority` | string | `'normal'` | `'high'`, `'normal'`, or `'low'` |
-| `delay` | int | `0` | Seconds to wait before the job becomes ready |
-| `at` | int\|string | — | Unix timestamp or date string (e.g. `'2026-06-01 09:00'`) |
-| `max_attempts` | int | `3` | How many times to attempt before marking as failed |
-
-### Priority Constants
+| `priority` | string | `'normal'` | `'high'`, `'normal'` or `'low'` |
+| `delay` | int | `0` | Seconds to wait |
+| `at` | int or string | none | Timestamp or date string. Ignored if `delay` is set |
+| `max_attempts` | int | `3` | Attempts before the job is marked failed |
 
 ```php
-use SimpleWire\Queue\Job;
-
-queue()->push('MyJob', $data, ['priority' => Job::PRIORITY_HIGH]);
-queue()->push('MyJob', $data, ['priority' => Job::PRIORITY_NORMAL]);
-queue()->push('MyJob', $data, ['priority' => Job::PRIORITY_LOW]);
+queue()->push('SendWelcomeEmailJob', $data, [
+    'priority'     => 'high',
+    'at'           => '2027-06-01 09:00',
+    'max_attempts' => 5,
+]);
 ```
 
----
+Priorities are also available as `\SimpleWire\Queue\Job::PRIORITY_HIGH`, `PRIORITY_NORMAL` and `PRIORITY_LOW`.
 
 ## Processing
 
-Jobs are processed automatically via LazyCron. You can also trigger processing manually:
+LazyCron processes the queue automatically. You can also run it yourself:
 
 ```php
-$results = queue()->process();     // up to 10 jobs (default)
-$results = queue()->process(50);   // up to 50 jobs
+$results = queue()->process();    // up to 10 jobs
+$results = queue()->process(50);  // up to 50 jobs
 ```
 
-`process()` returns:
+It returns:
 
 ```php
 [
-    'processed' => 10,
-    'succeeded' => 9,
-    'failed'    => 1,
+    'processed' => 10,  // jobs started
+    'succeeded' => 8,
+    'failed'    => 1,   // permanent failures and storage errors
     'errors'    => [
         ['job_id' => 'job_...', 'handler' => 'SendWelcomeEmailJob', 'error' => 'Connection refused'],
     ],
 ]
 ```
 
-### Retry Logic
+Jobs waiting for a retry are not counted in `failed`. If the queue is paused or another worker is running, the result also has a `message` key.
 
-When a handler throws an exception, the Worker:
-1. Increments the attempt counter on the job
-2. If `attempts < max_attempts` — reschedules with exponential backoff: `min(3600, 2^attempts × 60)` seconds
-3. If `attempts >= max_attempts` — marks the job as `failed` permanently
+### Retries
 
-Backoff schedule (default 3 attempts):
+A failed job waits `2^attempts × 60` seconds (at most one hour) before it can run again. With the default of 3 attempts:
 
-| Attempt | Delay before retry |
+| Failed attempt | What happens |
 | --- | --- |
-| 1 | 2 minutes |
-| 2 | 4 minutes |
-| 3 | — permanently failed |
+| 1 | Retried after 2 minutes or later |
+| 2 | Retried after 4 minutes or later |
+| 3 | Marked as failed |
 
----
+### Running without LazyCron
 
-## Inspecting the Queue
+LazyCron only runs when someone visits the site. For a guaranteed schedule, call a template from your server's cron, and protect it with a secret:
 
 ```php
-// Counts by status
-$stats = queue()->stats();
-// ['pending' => 5, 'processing' => 1, 'completed' => 142, 'failed' => 2, 'total' => 150]
+<?php namespace ProcessWire;
+// /site/templates/queue-run.php
 
-// Jobs by status
-$pending    = queue()->pending(20);    // newest first
-$processing = queue()->processing();
-$completed  = queue()->completed(50);
-$failed     = queue()->failed(10);
+$secret = 'change-this-to-a-long-random-string';
+if (!hash_equals($secret, (string) $input->get('key'))) throw new Wire404Exception();
 
-// Specific job
-$job = queue()->get($jobId);
+header('Content-Type: application/json');
+echo json_encode(queue()->process(100));
 ```
 
-### Job Properties
+### Skip LazyCron for one request
 
-Every method that returns jobs gives you `Job` objects. Available properties:
-
-| Property | Type | Description |
-| --- | --- | --- |
-| `id` | string | Unique job ID (e.g. `job_67f6d8a12345.12`) |
-| `handler` | string | Handler class name |
-| `data` | array | Payload passed to `handle()` |
-| `priority` | string | `high`, `normal`, or `low` |
-| `status` | string | `pending`, `processing`, `completed`, or `failed` |
-| `attempts` | int | Number of execution attempts so far |
-| `max_attempts` | int | Maximum allowed attempts |
-| `created_at` | int | Unix timestamp when the job was pushed |
-| `execute_at` | int | Unix timestamp when the job becomes ready |
-| `processed_at` | int\|null | Unix timestamp of last processing attempt |
-| `last_error` | string\|null | Error message from the last failure |
-
-**Helper methods:**
+LazyCron can run at the end of the request that adds a job. To keep that request from waiting:
 
 ```php
-$job->isReady();          // bool — execute_at <= now
-$job->isDelayed();        // bool — execute_at > now
-$job->canRetry();         // bool — attempts < max_attempts
-$job->getDelay();         // int  — seconds until execution (0 if ready)
-$job->getAge();           // int  — seconds since creation
-$job->getPriorityLabel(); // string — 'High', 'Normal', 'Low'
-$job->getStatusLabel();   // string — 'Pending', 'Processing', etc.
-```
-
----
-
-## Managing Jobs
-
-```php
-// Retry a failed job (resets attempts to 0, clears last_error)
-queue()->retry($jobId);
-
-// Delete a specific job (any status)
-queue()->delete($jobId);
-
-// Clear all jobs of a given status
-queue()->clear('failed');
-queue()->clear('completed');
-
-// Prune completed jobs older than 7 days (default)
-queue()->prune();
-
-// Prune completed jobs older than 24 hours
-queue()->prune(86400);
-```
-
-### Pause and Resume
-
-Pause state persists across requests via ProcessWire's cache. A paused queue stays paused until explicitly resumed — LazyCron ticks are also blocked.
-
-```php
-queue()->pause();
-queue()->isPaused(); // true — persists across requests
-
-// Later, in another request or from the admin
-queue()->resume();
-queue()->isPaused(); // false
-```
-
-Useful during deployments, maintenance windows, or when debugging a misbehaving job handler.
-
-### Skip LazyCron for One Request
-
-LazyCron can run at the end of the same request that queues a job. Use `deferLazyCron()` after a successful `push()` when that request should not also run the queue worker. For example, when a publish hook queues an email, this keeps the editor from waiting for the mail server.
-
-```php
-$jobId = queue()->push('SendWelcomeEmailJob', $data);
-if ($jobId !== false) {
+if (queue()->push('SendWelcomeEmailJob', $data) !== false) {
     queue()->deferLazyCron();
 }
 ```
 
-This skips SimpleQueue's automatic processing for all jobs in the current request, not just the new job. It does not pause the queue, change when jobs become ready, stop other LazyCron tasks, or block a direct `process()` call. Automatic processing can run on a later site visit when the LazyCron interval is due.
+This skips automatic processing of all jobs for the current request only. It doesn't pause the queue or block a direct `process()` call.
 
----
+## Managing jobs
 
-## Module Configuration
+```php
+$stats = queue()->stats();  // pending, processing, completed, failed, total
 
-Navigate to Admin → Modules → Site → SimpleQueue → Configure.
+$pending    = queue()->pending(20);   // newest first
+$processing = queue()->processing();
+$completed  = queue()->completed(50);
+$failed     = queue()->failed(10);
+$job        = queue()->get($jobId);
 
-### Driver & Throughput
+queue()->retry($jobId);     // retry a failed job, attempts start again
+queue()->delete($jobId);    // delete one job
+queue()->clear('failed');   // delete all jobs with this status
+queue()->prune(86400);      // delete completed jobs older than 24 hours
+```
+
+### Pause and resume
+
+The pause applies to all requests until you resume. A job that is already running is not stopped, and new jobs can still be added.
+
+```php
+queue()->pause();
+queue()->isPaused();  // true
+queue()->resume();
+```
+
+### Job properties
+
+| Property | Type | Description |
+| --- | --- | --- |
+| `id` | string | Unique job ID |
+| `handler` | string | Class name |
+| `data` | array | Data passed to `handle()` |
+| `priority` | string | `high`, `normal` or `low` |
+| `status` | string | `pending`, `processing`, `completed` or `failed` |
+| `attempts` | int | Attempts so far |
+| `max_attempts` | int | Maximum attempts |
+| `created_at` | int | When the job was added |
+| `execute_at` | int | When the job can run |
+| `processed_at` | int or null | When the job was last started or finished |
+| `last_error` | string or null | Last error message |
+
+Helper methods: `isReady()`, `isDelayed()`, `canRetry()`, `getDelay()`, `getAge()`, `getPriorityLabel()` and `getStatusLabel()`.
+
+Retry all failed email jobs:
+
+```php
+foreach (queue()->failed(50) as $job) {
+    if ($job->handler === 'SendWelcomeEmailJob') queue()->retry($job->id);
+}
+```
+
+## Settings
 
 | Setting | Default | Description |
 | --- | --- | --- |
-| **Queue Driver** | `FileDriver` | `FileDriver` (JSON files) or `DatabaseDriver` (MySQL) |
-| **Jobs Per Run** | `10` | Maximum jobs processed per LazyCron tick |
+| Queue Driver | File Driver | JSON files or the ProcessWire database |
+| Jobs Per Run | 10 | Maximum jobs per LazyCron or dashboard run |
+| Process via LazyCron | on | Process the queue automatically |
+| LazyCron Interval | every minute | From 30 seconds to 1 hour |
+| Auto-Prune Completed Jobs | on | Remove old completed jobs once a day |
+| Keep Completed Jobs | 1 week | From 1 day to 90 days |
 
-### LazyCron Settings
+## Storage
 
-| Setting | Default | Description |
-| --- | --- | --- |
-| **Process via LazyCron** | `true` | Automatically process the queue on page loads |
-| **LazyCron Interval** | `everyMinute` | How often to process: 30s, 1m, 2m, 5m, 15m, 30m, 1h |
+### File driver (default)
 
-### Pruning
+One JSON file per job, in `pending`, `processing`, `completed` and `failed` folders. It suits small and medium queues on a single server with a local disk.
 
-| Setting | Default | Description |
-| --- | --- | --- |
-| **Auto-Prune Completed Jobs** | `true` | Daily cleanup of old completed jobs |
-| **Prune After (seconds)** | `604800` (7 days) | Completed jobs older than this are removed |
+**Do not delete `/site/assets/cache/SimpleWire/Queue/` during cache cleanup.** Deleting this directory also deletes pending jobs, including scheduled jobs. Use database storage for jobs that must survive cache cleanup.
 
----
+Broken job files are moved to `quarantine` and logged. They are not counted or removed automatically.
 
-## Storage Drivers
+### Database driver
 
-### Reliability and operations
+Jobs are stored in the `simple_queue_jobs` table, which is created on first use. It suits larger queues. Invalid rows are marked as failed and kept in the table. They are counted, but can't be listed.
 
-- A queue has only one active worker. File workers use `flock()`; MySQL workers use a connection-held advisory lock. Filesystem locking must work reliably on the chosen storage. Prefer local disk; network/shared filesystems need their own verification.
-- Each attempt is recorded before the handler runs. The next worker can recover up to 100 abandoned processing jobs after obtaining the worker lock. Exhausted jobs are retained as failed. Retries and manual retries preserve the old record if the replacement cannot be written.
-- File writes use a temporary file and atomic rename. A revision identifies the newest record if an interruption leaves an older copy in another status directory. Inspect or retry through the queue API rather than manually moving JSON between directories. Legacy JSON status/attempt metadata is normalized when read.
-- Malformed JSON and invalid job records are moved to `quarantine` and logged, not executed. Their original bytes are retained. Quarantine files are not included in normal queue counts and are not auto-pruned; inspect them privately and remove them when no longer needed. Invalid database records are marked failed with the raw payload retained in the table.
-- File selection keeps only the requested number of candidates in memory, but still scans pending JSON files to preserve priority and schedule ordering. A one-job limit is not an I/O limit for a very large backlog.
-- Delivery is not exactly-once. If an email was sent just before a worker died or completion could not be saved, recovery may send it again. Handlers should tolerate retries. Failed acknowledgements are reported as errors, not successful deliveries.
-- Processing runs in a PHP request, not in a separate background process. LazyCron needs page requests and must be enabled and installed. Keep the per-run limit small for slow mail transports.
-- Job payloads may contain private email or page content. Block web access to the entire queue directory using your web server rules; do not rely on JSON filenames being unguessable. Do not clear this directory as disposable cache or uninstall the module while messages must be retained.
+**Changing drivers does not move existing jobs.** Let the queue empty first.
 
-### FileDriver (default)
+## Good to know
 
-Stores each job as a JSON file, organised into four sub-directories:
-
-```
-/site/assets/cache/SimpleWire/Queue/
-  pending/       ← jobs waiting for execution
-  processing/    ← jobs currently being executed
-  completed/     ← successfully completed jobs
-  failed/        ← permanently failed jobs
-```
-
-- Zero database setup
-- Human-readable files — easy to inspect and debug
-- Sorted by priority weight (desc) then `created_at` (asc) when fetching next jobs
-- Best for: low-to-medium throughput, single-server setups
-
-### DatabaseDriver
-
-Stores jobs in a `simple_queue_jobs` table, created automatically on first use.
-
-- Atomic `UPDATE … WHERE status = 'pending'` for safe concurrent locking
-- Indexed on `status`, `execute_at`, `priority` for efficient polling
-- Best for: high-throughput, multiple workers, or environments where files are impractical
-
-**Switching drivers:** existing jobs in the old storage are not migrated. Clear the old queue before switching, or let it drain naturally.
-
-**Direct driver access:**
-
-```php
-$driver = queue()->driver; // QueueDriver instance
-```
-
----
-
-## Complete Examples
-
-### Email Notification System
-
-```php
-// /site/jobs/SendWelcomeEmailJob.php
-<?php namespace ProcessWire;
-
-class SendWelcomeEmailJob
-{
-    public function handle(array $data): void
-    {
-        $mail = wireMail();
-        $mail->to($data['to']);
-        $mail->subject($data['subject']);
-        $mail->body($data['body'] ?? '');
-        if (!empty($data['from'])) $mail->from($data['from']);
-
-        if (!$mail->send()) {
-            throw new \Exception("Failed to send email to {$data['to']}");
-        }
-    }
-}
-```
-
-```php
-// Queue from a form handler or hook
-queue()->push('SendWelcomeEmailJob', [
-    'to'      => $newUser->email,
-    'subject' => 'Welcome to the site!',
-    'body'    => "Hi {$newUser->name}, thanks for joining.",
-], ['priority' => 'high']);
-```
-
-### Image Processing
-
-```php
-// /site/jobs/GenerateThumbnailsJob.php
-<?php namespace ProcessWire;
-
-class GenerateThumbnailsJob
-{
-    public function handle(array $data): void
-    {
-        $page  = wire('pages')->get($data['page_id']);
-        $image = $page->images->get($data['image_name']);
-
-        if (!$image) {
-            throw new \Exception("Image not found: {$data['image_name']}");
-        }
-
-        $image->size(1200, 800);
-        $image->size(600, 400);
-        $image->size(200, 150);
-    }
-}
-```
-
-```php
-// Queue after a page save hook
-wire()->addHookAfter('Pages::saved', function($event) {
-    $page = $event->arguments(0);
-    if ($page->template != 'article') return;
-    if (!$page->images->count()) return;
-
-    queue()->push('GenerateThumbnailsJob', [
-        'page_id'    => $page->id,
-        'image_name' => $page->images->first()->basename,
-    ], ['delay' => 5]);
-});
-```
-
-### Scheduled Report Generation
-
-```php
-// /site/jobs/GenerateReportJob.php
-<?php namespace ProcessWire;
-
-class GenerateReportJob
-{
-    public function handle(array $data): void
-    {
-        $start = $data['period_start'];
-        $end   = $data['period_end'];
-
-        $orders = wire('pages')->find("template=order, created>=$start, created<=$end");
-        $total  = 0;
-        foreach ($orders as $order) $total += $order->total;
-
-        // Store the result
-        $report = wire('pages')->add('report', '/reports/', [
-            'title'  => "Report {$data['label']}",
-            'period' => "$start — $end",
-            'total'  => $total,
-            'count'  => $orders->count,
-        ]);
-    }
-}
-```
-
-```php
-// Schedule for first of next month at 02:00
-queue()->push('GenerateReportJob', [
-    'label'        => 'May 2026',
-    'period_start' => '2026-05-01',
-    'period_end'   => '2026-05-31',
-], [
-    'at'           => '2026-06-01 02:00:00',
-    'max_attempts' => 2,
-]);
-```
-
-### Inspecting and Retrying Failed Jobs
-
-```php
-$failed = queue()->failed(50);
-
-foreach ($failed as $job) {
-    echo "Job:      {$job->id}\n";
-    echo "Handler:  {$job->handler}\n";
-    echo "Attempts: {$job->attempts}/{$job->max_attempts}\n";
-    echo "Error:    {$job->last_error}\n";
-    echo "Failed:   " . date('Y-m-d H:i:s', $job->processed_at) . "\n\n";
-}
-
-// Retry all failed email jobs
-foreach ($failed as $job) {
-    if ($job->handler === 'SendWelcomeEmailJob') {
-        queue()->retry($job->id);
-    }
-}
-
-// Or clear them all
-queue()->clear('failed');
-```
-
-### Dashboard Stats
-
-```php
-$stats = queue()->stats();
-
-echo "Pending:    {$stats['pending']}\n";
-echo "Processing: {$stats['processing']}\n";
-echo "Completed:  {$stats['completed']}\n";
-echo "Failed:     {$stats['failed']}\n";
-echo "Total:      {$stats['total']}\n";
-```
-
-### Manual Processing from a Template
-
-```php
-// /site/templates/admin-queue.php
-// Useful for cron-triggered processing outside of LazyCron
-namespace ProcessWire;
-
-$results = queue()->process(100);
-header('Content-Type: application/json');
-echo json_encode($results);
-```
-
----
-
-## API Reference
-
-### Queue
-
-| Method | Returns | Description |
-| --- | --- | --- |
-| `push(string $handler, array $data, array $options)` | `string\|false` | Push a job. Returns job ID or `false` |
-| `process(int $limit = 10)` | `array` | Process up to `$limit` pending jobs |
-| `get(string $id)` | `Job\|null` | Get a job by ID |
-| `delete(string $id)` | `bool` | Delete a job by ID |
-| `retry(string $id)` | `bool` | Reset a failed job to pending |
-| `pending(int $limit = 100)` | `Job[]` | Get pending jobs |
-| `processing(int $limit = 100)` | `Job[]` | Get in-progress jobs |
-| `completed(int $limit = 100)` | `Job[]` | Get completed jobs |
-| `failed(int $limit = 100)` | `Job[]` | Get failed jobs |
-| `stats()` | `array` | Counts by status + total |
-| `clear(string $status)` | `int` | Delete all jobs of a given status; returns count |
-| `prune(int $olderThan = 604800)` | `int` | Delete old completed jobs; returns count |
-| `pause()` | `void` | Pause processing across requests until resumed |
-| `resume()` | `void` | Re-enable processing for the current request |
-| `isPaused()` | `bool` | Whether the queue is currently paused |
-
-### Global Functions
-
-| Function | Returns | Description |
-| --- | --- | --- |
-| `queue()` | `Queue` | Get the Queue instance |
-| `simplequeue()` | `Queue` | Alias for `queue()` |
-
-### Job Status Constants
-
-```php
-Job::STATUS_PENDING    // 'pending'
-Job::STATUS_PROCESSING // 'processing'
-Job::STATUS_COMPLETED  // 'completed'
-Job::STATUS_FAILED     // 'failed'
-```
-
-### Job Priority Constants
-
-```php
-Job::PRIORITY_HIGH   // 'high'
-Job::PRIORITY_NORMAL // 'normal'
-Job::PRIORITY_LOW    // 'low'
-```
-
----
-
-## Development checks
-
-`php tests/reliability.php` tests the installed queue classes with temporary file storage and lightweight ProcessWire doubles. It does not bootstrap a site or send mail. It includes four competing PHP workers, malformed payloads, storage failures and recovery.
-
-`php tests/database.php` is a guarded loopback development test for this checkout's `feri` database. It creates and removes its own randomly named scratch database, tests the real `___upgrade()` and `LONGTEXT` payloads, and checks locks on two independent connections. It requires permission to create/drop that scratch database. It never invokes a real job handler or changes the live queue table.
+- Only one worker runs per queue at a time.
+- The next worker recovers up to 100 interrupted jobs. A job with attempts left may run again even if its previous attempt already sent an email or made another change. Jobs with no attempts left are marked failed.
+- Jobs run inside a PHP request, not in a separate process. Keep **Jobs Per Run** low for slow tasks.
+- Job data may contain private content. Block web access to `/site/assets/cache/`, and check this on IIS and other servers that don't use `.htaccess`.
 
 ## Troubleshooting
 
-### Jobs are not processing
+**Jobs are not running**
 
-- Confirm **Process via LazyCron** is enabled in module settings
-- LazyCron requires page loads to fire — a site with no traffic won't process the queue automatically. For guaranteed processing, set up a real cron job that calls a processing template
-- Check the `queue` log in ProcessWire Admin → Logs for errors
+- Check that LazyCron is installed and **Process via LazyCron** is on.
+- Check that the queue isn't paused.
+- The site needs visitors, or your own cron job.
+- Check the `queue` log.
 
-### Handler not found
+**Handler not found**
 
-- Verify the file exists at `/site/jobs/YourHandlerName.php`
-- Confirm the class name matches the file name exactly (case-sensitive on Linux)
-- The class must be in the `ProcessWire` namespace or the global namespace
+- Check that `/site/jobs/YourJob.php` exists and the class name matches, including upper and lower case.
 
-### Jobs keep failing with the same error
+**A job keeps failing**
 
-- Inspect the failed job: `queue()->get($jobId)->last_error`
-- Fix the underlying issue in your handler before retrying: `queue()->retry($jobId)`
-- Check the `queue` log for the full error history
+- Read `queue()->get($jobId)->last_error`, fix the job file, then call `queue()->retry($jobId)`.
 
-### Database table already exists error
+## Development checks
 
-- If upgrading from an earlier version, the table may already exist — the `CREATE TABLE IF NOT EXISTS` in the current version handles this safely
+Run these from the module folder:
 
-### Debugging
-
-```php
-// Check queue state
-$stats = queue()->stats();
-bd($stats); // ProcessWire debug bar
-
-// Inspect a specific job
-$job = queue()->get('job_...');
-bd($job->toArray());
-
-// Log from a handler for debugging
-wire('log')->save('queue-debug', json_encode($data));
-```
-
----
+| Command | What it does |
+| --- | --- |
+| `php tests/reliability.php` | Tests the queue with temporary file storage. No site or mail needed. |
+| `php tests/dashboard.php` | Tests the dashboard without a live queue. |
+| `node tests/tabs.cjs` | Tests the dashboard tabs in a browser. Needs Playwright and the module inside a ProcessWire site. |
+| `php tests/database.php` | For the local `feri` database only. Creates and removes a temporary database. |
 
 ## License
 
-This module is released under the MIT License.
+MIT

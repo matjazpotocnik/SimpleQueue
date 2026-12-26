@@ -1,0 +1,59 @@
+body:has(#SimpleQueueActions) :is(#pw-content-head, #pw-content-title) {
+	margin-block-end: 0;
+}
+
+#SimpleQueueActions {
+	margin-block-start: 0;
+}
+
+#SimpleQueueActions:not(:has(> .Inputfields > .InputfieldSubmit:first-child.uk-margin-top)) {
+	padding-block-start: 20px;
+}
+
+#simplequeue-tabs + :is(.pw-table-responsive, .AdminDataTable) {
+	margin-block-start: 0;
+}
+
+#simplequeue-tabs + .pw-table-responsive.simplequeue-empty {
+	padding-block: 20px;
+}
+
+.simplequeue-state {
+	margin-inline-end: 1.5rem;
+}
+
+.simplequeue-state > strong {
+	padding-inline: 0.375rem;
+}
+
+:is(#SimpleQueueActions, .simplequeue-settings-link) button.ui-button {
+	min-height: 2.0625rem;
+	line-height: 1.5rem;
+	padding: 0.25rem 0.75rem;
+}
+
+.simplequeue-settings {
+	text-align: end;
+}
+
+@media (min-width: 640px) {
+	@supports (top: anchor(center)) {
+		body:has(.simplequeue-settings) #pw-content-title {
+			anchor-name: --simplequeue-title;
+			padding-inline-end: 12rem;
+			box-sizing: border-box;
+		}
+
+		#content:has(#pw-content-title) .simplequeue-settings {
+			position: absolute;
+			position-anchor: --simplequeue-title;
+			top: anchor(center);
+			right: anchor(right);
+			transform: translateY(-50%);
+		}
+
+		#content:has(#pw-content-title) .simplequeue-settings-link button {
+			margin-inline-end: 0;
+		}
+	}
+}

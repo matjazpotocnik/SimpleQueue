@@ -78,7 +78,13 @@ class Queue
         if (isset($options['delay'])) {
             $jobData['execute_at'] = time() + (int) $options['delay'];
         } elseif (isset($options['at'])) {
-            $jobData['execute_at'] = is_numeric($options['at']) ? (int) $options['at'] : strtotime($options['at']);
+            $schedule = $options['at'];
+            $at = is_numeric($schedule) ? (int) $schedule : (is_string($schedule) ? strtotime($schedule) : false);
+            if ($at === false) {
+                $this->log("Invalid 'at' value for {$handler}");
+                return false;
+            }
+            $jobData['execute_at'] = $at;
         }
 
         $job = new Job($jobData);
@@ -100,7 +106,7 @@ class Queue
     public function process(int $limit = 10): array
     {
         if ($this->isPaused()) {
-            return ['processed' => 0, 'succeeded' => 0, 'failed' => 0, 'message' => 'Queue is paused'];
+            return ['processed' => 0, 'succeeded' => 0, 'failed' => 0, 'errors' => [], 'message' => 'Queue is paused'];
         }
 
         return $this->worker->process($limit);

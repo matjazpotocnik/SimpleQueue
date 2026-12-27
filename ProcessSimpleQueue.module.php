@@ -1,5 +1,7 @@
 <?php namespace ProcessWire;
 
+use SimpleWire\Queue\DatabaseDriver;
+use SimpleWire\Queue\FileDriver;
 use SimpleWire\Queue\Job;
 use SimpleWire\Queue\Queue;
 
@@ -9,7 +11,7 @@ class ProcessSimpleQueue extends Process {
 		return [
 			'title' => 'SimpleQueue Dashboard',
 			'summary' => 'Inspect jobs and pause or resume SimpleQueue processing.',
-			'version' => '0.1.1',
+			'version' => '0.1.2',
 			'icon' => 'tasks',
 			'requires' => ['SimpleQueue'],
 			'author' => 'Matjaž Potočnik, AI',
@@ -31,7 +33,13 @@ class ProcessSimpleQueue extends Process {
 		$labels = ['completed' => 'Completed', 'pending' => 'Pending', 'processing' => 'Processing', 'failed' => 'Failed'];
 		$status = $wire->input->get('status');
 		if(!is_string($status) || !isset($labels[$status])) $status = 'completed';
-		$viewUrl = $url . '?status=' . $status;
+		$driver = $queue->driver;
+		$canFilter = $driver instanceof FileDriver || $driver instanceof DatabaseDriver;
+		$handler = $wire->input->get('handler');
+		if(!$canFilter || !is_string($handler) || !preg_match('/^[a-zA-Z_][a-zA-Z0-9_]*$/D', $handler)) $handler = null;
+		$handlerQuery = $handler === null ? '' : '&handler=' . rawurlencode($handler);
+		$statusUrl = $url . '?status=' . $status;
+		$viewUrl = $statusUrl . $handlerQuery;
 		if($wire->input->requestMethod('POST')) {
 			$wire->session->CSRF->validate();
 			$action = $wire->input->post('queue_action');
@@ -82,15 +90,55 @@ class ProcessSimpleQueue extends Process {
 			$form->add($button);
 		}
 
+		$view = null;
+		if($handler !== null && ($driver instanceof FileDriver || $driver instanceof DatabaseDriver)) {
+			$view = $driver->inspectHandler($handler, $status, 50);
+		}
+		$visibleCounts = $view['counts'] ?? $counts;
 		$tabs = [];
 		foreach($labels as $key => $label) {
-			$link = $wire->sanitizer->entities($url . '?status=' . $key);
+			$link = $wire->sanitizer->entities($url . '?status=' . $key . $handlerQuery);
 			$current = $status === $key ? ' class="on" aria-current="page"' : '';
-			$tabs['simple-queue-' . $key] = '<a href="' . $link . '"' . $current . '>' . $label . ' (' . ($counts[$key] ?? 0) . ')</a>';
+			$tabs['simple-queue-' . $key] = '<a href="' . $link . '"' . $current . '>' . $label . ' (' . ($visibleCounts[$key] ?? 0) . ')</a>';
 		}
 		return '<div class="simplequeue-settings">' . $settings->render() . '</div>' . $form->render()
+			. $this->renderHandlers($statusUrl, $handler, $canFilter)
 			. $wire->modules->get('JqueryWireTabs')->renderTabList($tabs, ['id' => 'simplequeue-tabs'])
-			. $this->renderJobs($queue, $status, $labels[$status], $counts[$status] ?? 0);
+			. $this->renderJobs($queue, $status, $labels[$status], $visibleCounts[$status] ?? 0, $view['jobs'] ?? null);
+	}
+
+	private function renderHandlers(string $statusUrl, ?string $selected, bool $canFilter): string {
+		$wire = $this->wire();
+		$directory = $wire->config->paths->site . 'jobs/';
+		$table = $wire->modules->get('MarkupAdminDataTable');
+		$table->headerRow(['Handler file', 'Modified']);
+		$count = 0;
+		foreach(glob($directory . '*.php') ?: [] as $file) {
+			$name = basename($file);
+			if(!is_file($file) || !preg_match('/^[a-zA-Z_][a-zA-Z0-9_]*\.php$/D', $name)) continue;
+			$handler = substr($name, 0, -4);
+			$cell = $canFilter && $handler !== $selected
+				? [$name => $statusUrl . '&handler=' . rawurlencode($handler)]
+				: $name;
+			$modified = @filemtime($file);
+			$table->row([$cell, $this->formatTime($modified === false ? null : $modified)]);
+			$count++;
+		}
+		$markup = $wire->modules->get('InputfieldMarkup');
+		$markup->name = 'simpleQueueHandlers';
+		$markup->label = 'Job handlers (' . $count . ')' . ($selected === null ? '' : ': ' . $selected . '.php');
+		$markup->collapsed = Inputfield::collapsedYes;
+		$markup->markupText = $count ? $table->render() : 'No job handler files found.';
+		if($selected !== null) {
+			$reset = $wire->modules->get('InputfieldButton');
+			$reset->value = 'All handlers';
+			$reset->href = $statusUrl;
+			$reset->setSecondary();
+			$markup->markupText .= $reset->render();
+		}
+		$wrapper = $wire->modules->get('InputfieldWrapper');
+		$wrapper->add($markup);
+		return $wrapper->render();
 	}
 
 	private function runPendingJobs(Queue $queue): void {
@@ -112,8 +160,9 @@ class ProcessSimpleQueue extends Process {
 		}
 	}
 
-	private function renderJobs(Queue $queue, string $status, string $label, int $count): string {
-		$jobs = match($status) {
+	/** @param list<Job>|null $jobs */
+	private function renderJobs(Queue $queue, string $status, string $label, int $count, ?array $jobs): string {
+		$jobs ??= match($status) {
 			'processing' => $queue->processing(50),
 			'completed' => $queue->completed(50),
 			'failed' => $queue->failed(50),

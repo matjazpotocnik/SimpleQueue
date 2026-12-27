@@ -165,17 +165,30 @@ class FileDriver implements QueueDriver
         return $this->locked(fn (): array => $this->listJobs($status, $limit), []);
     }
 
+    /** @return array{counts: array<string, int>, jobs: list<Job>} */
+    public function inspectHandler(string $handler, string $selectedStatus, int $limit): array
+    {
+        $empty = ['counts' => array_fill_keys($this->statuses(), 0), 'jobs' => []];
+        return $this->locked(function () use ($handler, $selectedStatus, $limit, $empty): array {
+            $view = $empty;
+            foreach ($this->statuses() as $status) {
+                foreach ($this->currentJobs($status) as $job) {
+                    if ($job->handler !== $handler) continue;
+                    $view['counts'][$status]++;
+                    if ($status === $selectedStatus && $limit > 0) $this->addNewestJob($view['jobs'], $job, $limit);
+                }
+            }
+            return $view;
+        }, $empty);
+    }
+
     public function stats(): array
     {
         $empty = ['pending' => 0, 'processing' => 0, 'completed' => 0, 'failed' => 0, 'total' => 0];
         return $this->locked(function () use ($empty): array {
             $stats = $empty;
             foreach ($this->statuses() as $status) {
-                foreach ($this->jobFiles($status) as $file) {
-                    $candidate = $this->readJob($file);
-                    $job = $candidate ? $this->findJob($candidate->id) : null;
-                    if ($job && $job->status === $status) { $stats[$status]++; $stats['total']++; }
-                }
+                foreach ($this->currentJobs($status) as $job) { $stats[$status]++; $stats['total']++; }
             }
             return $stats;
         }, $empty);
@@ -265,15 +278,26 @@ class FileDriver implements QueueDriver
     {
         if ($limit < 1) return [];
         $jobs = [];
+        foreach ($this->currentJobs($status) as $job) $this->addNewestJob($jobs, $job, $limit);
+        return $jobs;
+    }
+
+    /** @return \Generator<int, Job> */
+    private function currentJobs(string $status): \Generator
+    {
         foreach ($this->jobFiles($status) as $file) {
             $candidate = $this->readJob($file);
             $job = $candidate ? $this->findJob($candidate->id) : null;
-            if (!$job || $job->status !== $status) continue;
-            $jobs[] = $job;
-            usort($jobs, static fn (Job $first, Job $second): int => ($second->created_at <=> $first->created_at) ?: strcmp($second->id, $first->id));
-            if (count($jobs) > $limit) array_pop($jobs);
+            if ($job && $job->status === $status) yield $job;
         }
-        return $jobs;
+    }
+
+    /** @param list<Job> $jobs */
+    private function addNewestJob(array &$jobs, Job $job, int $limit): void
+    {
+        $jobs[] = $job;
+        usort($jobs, static fn (Job $first, Job $second): int => ($second->created_at <=> $first->created_at) ?: strcmp($second->id, $first->id));
+        if (count($jobs) > $limit) array_pop($jobs);
     }
 
     private function removeJobs(string $status, ?int $cutoff = null): int

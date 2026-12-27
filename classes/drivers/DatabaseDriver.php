@@ -195,15 +195,28 @@ class DatabaseDriver implements QueueDriver
 
     public function getByStatus(string $status, int $limit = 100): array
     {
+        return $this->listJobs($status, $limit);
+    }
+
+    /** @return array{counts: array<string, int>, jobs: list<Job>} */
+    public function inspectHandler(string $handler, string $selectedStatus, int $limit): array
+    {
+        return ['counts' => $this->countJobs($handler), 'jobs' => $this->listJobs($selectedStatus, $limit, $handler)];
+    }
+
+    private function listJobs(string $status, int $limit, ?string $handler = null): array
+    {
         if ($limit < 1) return [];
+        $filter = $handler === null ? '' : ' AND BINARY handler = :handler';
         $sql = "SELECT * FROM `{$this->table}`
-                WHERE status = :status
-                ORDER BY created_at DESC
+                WHERE status = :status{$filter}
+                ORDER BY created_at DESC, id DESC
                 LIMIT :limit";
 
         $stmt = $this->connection->prepare($sql);
         $stmt->bindValue(':status', $status, \PDO::PARAM_STR);
         $stmt->bindValue(':limit', $limit, \PDO::PARAM_INT);
+        if ($handler !== null) $stmt->bindValue(':handler', $handler, \PDO::PARAM_STR);
         $stmt->execute();
 
         $jobs = [];
@@ -217,15 +230,24 @@ class DatabaseDriver implements QueueDriver
 
     public function stats(): array
     {
+        return $this->countJobs();
+    }
+
+    /** @return array<string, int> */
+    private function countJobs(?string $handler = null): array
+    {
+        $filter = $handler === null ? '' : ' WHERE BINARY handler = :handler';
         $sql = "SELECT
                     COUNT(*) AS total,
                     SUM(CASE WHEN status = 'pending'    THEN 1 ELSE 0 END) AS pending,
                     SUM(CASE WHEN status = 'processing' THEN 1 ELSE 0 END) AS processing,
                     SUM(CASE WHEN status = 'completed'  THEN 1 ELSE 0 END) AS completed,
                     SUM(CASE WHEN status = 'failed'     THEN 1 ELSE 0 END) AS failed
-                FROM `{$this->table}`";
+                FROM `{$this->table}`{$filter}";
 
-        $row = $this->connection->query($sql)->fetch(\PDO::FETCH_ASSOC);
+            $stmt = $this->connection->prepare($sql);
+            $stmt->execute($handler === null ? [] : ['handler' => $handler]);
+            $row = $stmt->fetch(\PDO::FETCH_ASSOC);
 
         return [
             'pending'    => (int) $row['pending'],

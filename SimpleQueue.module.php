@@ -18,7 +18,7 @@ class SimpleQueue extends WireData implements Module, ConfigurableModule
     {
         return [
             'title'    => 'SimpleQueue',
-            'version'  => '0.2.1',
+            'version'  => '0.2.2',
             'summary'  => 'Background job queue with priority, delayed execution, retries, LazyCron processing, and an admin dashboard.',
             'icon'     => 'tasks',
             'author'   => 'WireCodex, Matjaž Potočnik, AI',

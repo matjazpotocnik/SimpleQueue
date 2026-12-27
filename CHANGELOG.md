@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.2 - 2026-12-27
+
+- The dashboard now lists handlers with their last modified dates, and can filter jobs by handler. Queue controls still apply to all jobs.
+- Clearer dashboard messages for failed runs and jobs that can't be shown.
+- Jobs with an invalid `at` date are now rejected.
+- Uninstalling now clears the pause setting.
+
 ## 0.2.1 - 2026-12-25
 
 - Fixed an upgrade error where ProcessWire could not find the database driver. SimpleQueue now registers its class loader before the upgrade uses the driver, even if the module has not initialized yet.
